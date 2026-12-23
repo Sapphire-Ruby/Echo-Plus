@@ -1,0 +1,9 @@
+/target/
+/dist/
+/installer/ChineseSimplified.isl
+*.db
+*.db-*
+*.log
+*.exe
+*.zip
+.env*

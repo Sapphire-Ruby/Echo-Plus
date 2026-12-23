@@ -1,0 +1,139 @@
+Echo 第三方组件声明 / Third-Party Notices
+==========================================
+
+Echo 使用了下列第三方软件和资源。感谢这些项目的作者。
+Echo includes the following third-party software and assets.
+
+Echo-Plus · modified 2026-12-24
+Based on Echo v0.2.1 by Mystic-Stars and contributors, GPL-3.0-only.
+Original source https://github.com/Mystic-Stars/echo
+Modified source https://github.com/Sapphire-Ruby/Echo-Plus
+The interface adds annual and all-time views, application search and session history.
+See LICENSE-GPL-3.0.txt for the GPL terms and RUST-NOTICES.txt for dependency notices.
+
+------------------------------------------------------------------------
+1. Slint（界面框架）
+------------------------------------------------------------------------
+https://slint.dev
+Copyright (c) SixtyFPS GmbH <info@slint.dev>
+
+Echo 依据 GNU General Public License 3.0（GPL-3.0-only）使用 Slint；
+Echo 自身同样以 GPL-3.0-only 许可发布，仓库根目录的 LICENSE 文件为许可原文。
+
+Slint is used under the GNU General Public License 3.0 (GPL-3.0-only).
+Slint is also available under a royalty-free license and a commercial
+license; Echo uses it under the GPL.
+
+
+------------------------------------------------------------------------
+2. Lucide（界面图标）
+------------------------------------------------------------------------
+https://lucide.dev
+License: ISC
+
+ISC License
+
+Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as
+part of Feather (MIT). All other copyright (c) for Lucide are held by
+Lucide Contributors 2022.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+
+------------------------------------------------------------------------
+3. SQLite（本地数据库，经 rusqlite 静态链接）
+------------------------------------------------------------------------
+https://sqlite.org
+
+SQLite 已由作者捐献至公有领域（Public Domain），无需许可即可使用。
+The SQLite source code is in the public domain.
+See https://sqlite.org/copyright.html
+
+
+------------------------------------------------------------------------
+4. 字体 / Fonts
+------------------------------------------------------------------------
+使用 Windows 预装的 Microsoft YaHei UI。安装包不包含字体文件。
+The installer uses system fonts and does not redistribute font files.
+
+------------------------------------------------------------------------
+5. Rust crate
+------------------------------------------------------------------------
+Echo 使用 Rust 编写，静态链接了下列开源 crate 及其依赖。除另有说明外，
+它们均采用 MIT 许可，或 MIT / Apache-2.0 双许可（Echo 选用 MIT 条款）。
+Apache-2.0 全文：https://www.apache.org/licenses/LICENSE-2.0
+
+  windows-sys, windows    MIT OR Apache-2.0   Copyright (c) Microsoft Corporation
+  rusqlite                MIT                 Copyright (c) The rusqlite developers
+  serde, serde_json       MIT OR Apache-2.0   Copyright (c) David Tolnay, Erick Tryzelaar
+  toml                    MIT OR Apache-2.0   Copyright (c) The toml-rs developers
+  time                    MIT OR Apache-2.0   Copyright (c) Jacob Pratt, Time contributors
+  Rust 标准库             MIT OR Apache-2.0   Copyright (c) The Rust Project Developers
+
+Slint 的间接依赖以各自许可为准（多数为 MIT / Apache-2.0 / Zlib / BSD）。
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be included
+in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+6. Inno Setup
+
+Inno Setup License
+==================
+
+Except where otherwise noted, all of the documentation and software included in the Inno
+Setup package is copyrighted by Jordan Russell.
+
+Copyright (C) 1997-2026 Jordan Russell. All rights reserved.
+Portions Copyright (C) 2000-2026 Martijn Laan. All rights reserved.
+
+This software is provided "as-is," without any express or implied warranty. In no event shall
+the author be held liable for any damages arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose, including commercial
+applications, and to alter and redistribute it, provided that the following conditions are met:
+
+1. All redistributions of source code files must retain all copyright notices that are currently
+   in place, and this list of conditions without modification.
+
+2. All redistributions in binary form must retain all occurrences of the above copyright notice
+   and web site addresses that are currently in place (for example, in the About boxes).
+
+3. The origin of this software must not be misrepresented; you must not claim that you wrote
+   the original software. If you use this software to distribute a product, an acknowledgment
+   in the product documentation would be appreciated but is not required.
+
+4. Modified versions in source or binary form must be plainly marked as such, and must not
+   be misrepresented as being the original software.
+
+
+Jordan Russell
+jr-2020 AT jrsoftware.org
+https://jrsoftware.org/
