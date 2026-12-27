@@ -34,6 +34,7 @@ pub struct LatestUse {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct KeyboardHighlights {
+    pub imported_days: usize,
     pub total_keys: i64,
     /// 最常按的键：(vk, 次数)
     pub top_key: Option<(u16, i64)>,
@@ -145,6 +146,17 @@ pub fn app_label(conn: &Connection, id: AppId) -> Result<String> {
     }))
 }
 
+pub(crate) fn display_label(
+    conn: &Connection,
+    rules: &crate::app_display::DisplayRules,
+    id: AppId,
+) -> Result<String> {
+    match rules.alias(id) {
+        Some(name) => Ok(name.into()),
+        None => app_label(conn, id),
+    }
+}
+
 /// 区间内「最晚」的一次使用。
 pub fn latest_use(
     conn: &Connection,
@@ -183,11 +195,14 @@ pub fn build_report(
 ) -> Result<Report> {
     let summary = stats::period_summary(conn, first, last, last, start, tz)?;
     let range = summary.range;
-    let input = stats::input_totals(conn, range)?;
-    let top_apps: Vec<AppShare> = summary.apps.iter().take(3).copied().collect();
+    let imported = crate::migration::keyboard(conn, first, last, start, tz)?;
+    let mut input = stats::input_totals(conn, range)?;
+    input.add(&imported.input);
+    let rules = crate::app_display::DisplayRules::read(conn)?;
+    let top_apps: Vec<AppShare> = rules.shares(&summary.apps).into_iter().take(3).collect();
     let top_app_names = top_apps
         .iter()
-        .map(|a| app_label(conn, a.app_id))
+        .map(|a| display_label(conn, &rules, a.app_id))
         .collect::<Result<Vec<_>>>()?;
     let busiest_day = summary
         .daily
@@ -195,12 +210,17 @@ pub fn build_report(
         .filter(|d| d.secs > 0)
         .max_by_key(|d| (d.secs, std::cmp::Reverse(d.day)))
         .copied();
-    let top_key = stats::key_counts(conn, range)?.into_iter().next();
+    let top_key = imported
+        .merged_keys(stats::key_counts(conn, range)?)
+        .into_iter()
+        .next();
     let keyboard = KeyboardHighlights {
+        imported_days: imported.days,
         total_keys: input.keys,
         top_key,
         top_key_name: top_key.and_then(|(vk, _)| stats::vk_name(vk)),
-        top_shortcut: stats::shortcut_counts(conn, first, last)?
+        top_shortcut: imported
+            .merged_shortcuts(stats::shortcut_counts(conn, first, last)?)
             .into_iter()
             .next(),
     };

@@ -5,7 +5,7 @@ members = ["crates/echo-core", "crates/echo-daemon", "crates/echo-ui"]
 exclude = ["spikes", "tools"]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.1"
 edition = "2024"
 rust-version = "1.94"
 license = "GPL-3.0-only"
@@ -71,6 +71,9 @@ windows = { version = "0.101.0", features = [
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+csv = "1.4"
+chrono = { version = "0.4", default-features = false }
+chrono-tz = "0.10"
 toml = "1.2.3"
 # 检查更新：校验下载的安装包（echo-ui）
 sha2 = "0.10.9"

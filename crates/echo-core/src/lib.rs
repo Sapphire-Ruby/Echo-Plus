@@ -5,19 +5,23 @@
 //! 隐私红线：本 crate 的任何结构都只保存「计数」，不保存按键内容或按键顺序。
 
 pub mod achievements;
+pub mod app_display;
 pub mod config;
 pub mod convert;
 pub mod daytime;
 pub mod db;
 pub mod export;
 pub mod festival;
+pub mod import;
 pub mod ipc;
 pub mod log;
+pub mod migration;
 pub mod model;
 pub mod notifications;
 pub mod paths;
 pub mod reminder;
 pub mod report;
+pub mod shortcuts;
 pub mod stats;
 pub mod update;
 

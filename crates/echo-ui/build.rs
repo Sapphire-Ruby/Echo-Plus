@@ -106,8 +106,8 @@ fn embed_windows_resources(manifest_dir: &Path, assets: &Path, out_dir: &Path) {
 1 24 "{manifest}"
 
 1 VERSIONINFO
-FILEVERSION {major},{minor},{patch},1
-PRODUCTVERSION {major},{minor},{patch},1
+FILEVERSION {major},{minor},{patch},0
+PRODUCTVERSION {major},{minor},{patch},0
 FILEFLAGSMASK 0x3F
 FILEFLAGS 0x0
 FILEOS 0x40004
@@ -120,11 +120,11 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "Echo"
       VALUE "FileDescription", "Echo"
-      VALUE "FileVersion", "{version}.1"
+      VALUE "FileVersion", "{version}"
       VALUE "InternalName", "Echo"
       VALUE "OriginalFilename", "Echo.exe"
       VALUE "ProductName", "Echo"
-      VALUE "ProductVersion", "{version}.1"
+      VALUE "ProductVersion", "{version}"
     END
   END
   BLOCK "VarFileInfo"

@@ -63,6 +63,9 @@ impl Daemon {
             return;
         }
         let now = now_unix();
+        if self.last_fg != hwnd {
+            self.stop_uwp_retry();
+        }
         self.last_fg = hwnd;
         if hwnd.is_null() {
             self.stop_uwp_retry();
@@ -70,24 +73,23 @@ impl Daemon {
             return;
         }
         match foreground::resolve(hwnd, self.own_pid) {
-            Target::Own => {}
             Target::App(path, pid) => {
                 self.stop_uwp_retry();
                 if self.set_app_path(&path, now) {
                     self.media_source = Some(crate::idle::Source::new(pid, file_name(&path)));
                 }
             }
-            Target::PendingUwp(host) => {
+            Target::PendingUwp => {
+                // 不能把未知应用计给共享外壳，否则也会绕过真实应用的排除规则。
+                self.rec.set_foreground(None, now);
                 if self.uwp_retries < UWP_MAX_RETRIES {
                     self.uwp_retries += 1;
-                    self.rec.set_foreground(None, now);
                     unsafe { SetTimer(self.hwnd, TIMER_UWP, UWP_RETRY_MS, None) };
                 } else {
                     self.stop_uwp_retry();
-                    self.set_app_path(&host, now);
                 }
             }
-            Target::Unknown => {
+            Target::Own | Target::Unknown => {
                 self.stop_uwp_retry();
                 self.rec.set_foreground(None, now);
             }
@@ -96,9 +98,8 @@ impl Daemon {
 
     pub fn on_uwp_retry(&mut self) {
         unsafe { KillTimer(self.hwnd, TIMER_UWP) };
-        let hwnd = self.last_fg;
-        if !hwnd.is_null() {
-            self.on_foreground(hwnd);
+        if self.uwp_retries > 0 {
+            self.sync_foreground();
         }
     }
 
@@ -242,6 +243,9 @@ impl Daemon {
             }
         };
         let filter_changed = !self.config.record.same_app_filter(&next.record);
+        if self.config.record.shortcuts != next.record.shortcuts {
+            self.rec.set_shortcuts(&next.record.shortcuts);
+        }
         self.config = next;
         let fixed = self.config.record.time_zone().fixed;
         if fixed != self.tz.fixed {
@@ -304,6 +308,9 @@ impl Daemon {
 
     /// 菜单命令；返回 `true` 表示要退出。
     pub fn on_menu(&mut self, cmd: usize) -> bool {
+        if self.maintenance.is_some() && cmd != tray::CMD_OPEN {
+            return false;
+        }
         match cmd {
             tray::CMD_OPEN => open_echo(),
             tray::CMD_PAUSE_30 => self.pause(PauseFor::Minutes(30)),
@@ -326,7 +333,33 @@ impl Daemon {
     /// 处理一条请求；返回响应和「回完是否退出」。
     pub fn handle_request(&mut self, req: Request) -> (Response, bool) {
         let now = now_unix();
+        if self.maintenance.is_some()
+            && !matches!(
+                req,
+                Request::EndMaintenance | Request::Status | Request::GetLiveDelta
+            )
+        {
+            return (
+                Response::Error {
+                    message: "正在维护数据，请稍后重试".into(),
+                },
+                false,
+            );
+        }
         match req {
+            Request::BeginMaintenance => (self.begin_maintenance(), false),
+            Request::EndMaintenance => {
+                if self.finish_maintenance() {
+                    (Response::Ok, false)
+                } else {
+                    (
+                        Response::Error {
+                            message: "数据操作尚未结束".into(),
+                        },
+                        false,
+                    )
+                }
+            }
             Request::GetLiveDelta => (Response::LiveDelta(self.rec.live_delta(now)), false),
             Request::ReloadConfig => {
                 self.reload_config();
@@ -456,6 +489,82 @@ mod tests {
     use super::*;
     use windows_sys::Win32::System::SystemServices::GUID_SESSION_DISPLAY_STATUS;
     use windows_sys::core::GUID;
+
+    fn test_daemon() -> Daemon {
+        Daemon::new(
+            std::ptr::null_mut(),
+            echo_core::Db::open_in_memory().unwrap(),
+            Config::default(),
+            Default::default(),
+        )
+    }
+
+    #[test]
+    fn both_filter_modes_and_lock_screen_stop_the_previous_app() {
+        let mut d = test_daemon();
+        let path = r"C:\chat.exe";
+        d.apps.insert(r"C:\lockapp.exe".to_lowercase(), 2);
+        d.apps.insert(path.to_lowercase(), 1);
+        assert!(d.set_app_path(path, 0));
+        d.config.record.excluded_apps.push("CHAT.EXE".into());
+        assert!(!d.set_app_path(path, 10));
+        assert_eq!(d.rec.current_app(), None);
+        d.config.record.allowlist_enabled = true;
+        assert!(!d.set_app_path(path, 15));
+        d.config.record.allowed_apps = vec!["chat.exe".into(), "LockApp.exe".into()];
+        assert!(d.set_app_path(path, 20));
+        assert!(!d.set_app_path(r"C:\LockApp.exe", 30));
+        assert_eq!(d.rec.current_app(), None);
+        assert_eq!(
+            d.rec
+                .live_delta(40)
+                .focus_secs_in(echo_core::model::TimeRange::new(0, 40)),
+            20
+        );
+    }
+
+    #[test]
+    fn foreground_notifications_never_reactivate_a_background_window() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, HWND_MESSAGE,
+        };
+        // 消息窗口不能成为前台。用它模拟先前排队的通知，且不激活任何真实窗口。
+        let mut d = test_daemon();
+        d.config.record.allowlist_enabled = true;
+        let hidden = unsafe {
+            CreateWindowExW(
+                0,
+                crate::win::wide("STATIC").as_ptr(),
+                std::ptr::null(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        assert!(!hidden.is_null());
+        d.rec.set_foreground(Some(1), now_unix() - 30);
+        d.on_foreground(hidden);
+        let during_menu = d.rec.current_app();
+        crate::DAEMON.replace(Some(d));
+        unsafe {
+            crate::wndproc(
+                std::ptr::null_mut(),
+                foreground::WM_APP_FOREGROUND,
+                hidden as usize,
+                0,
+            )
+        };
+        let d = crate::DAEMON.take().unwrap();
+        unsafe { DestroyWindow(hidden) };
+        assert_eq!((during_menu, d.last_fg == hidden), (None, false));
+        assert_eq!(d.rec.current_app(), None);
+    }
 
     #[test]
     fn display_events_validate_id_length_and_dim_state() {

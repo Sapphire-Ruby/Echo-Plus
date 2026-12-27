@@ -14,6 +14,7 @@ fn summary(keys: &[(u16, i64)]) -> KeyboardSummary {
     hourly[9] = 40;
     hourly[21] = 100;
     KeyboardSummary {
+        imported: Default::default(),
         range: TimeRange {
             start: 0,
             end: 86_400,
@@ -52,6 +53,17 @@ fn generic_and_sided_modifiers_both_map() {
     assert_eq!(key(&v, "右 Shift").level, 0);
     assert_eq!(v.top_key, "最常按 空格 · 64.5%");
     assert!(v.has_data);
+}
+
+#[test]
+fn shortcut_ranking_keeps_all_rows_and_long_names() {
+    let today = date!(2026 - 12 - 12);
+    let mut s = summary(&[]);
+    s.shortcuts = (1..=9).map(|i| (format!("Ctrl+{i}"), 10 - i)).collect();
+    s.shortcuts.push(("Win+Ctrl+Shift+Right".into(), 1));
+    let v = build(Period::Today, today, today, today, &s);
+    assert_eq!(v.shortcuts.len(), 10);
+    assert_eq!(v.shortcuts[9].keys, ["Win+Ctrl+Shift+Right"]);
 }
 
 #[test]

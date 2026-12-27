@@ -7,7 +7,7 @@
 //! 用软件渲染器离屏创建完整的 `AppWindow`，照常 `setup_all` 加载真实数据，依次切到每个页面，
 //! 等后台查询和动画走完后各存一张 `<页面>.png`。不开窗口、不抢前台焦点，改界面时用来对照效果。
 //! `--daemon-ok` 让主页把后台当作在运行（截图时没有 daemon，否则会显示「后台记录没有在运行」）。
-//! 用 `ECHO_DATA_DIR` 指向一份数据副本，避免改动正式数据（例如庆祝卡片看完会清空待庆祝列表）。
+//! 用 `ECHO_DATA_DIR` 指向一份数据副本。截图不会自动启动记录程序。
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -160,7 +160,8 @@ fn page_of(name: &str) -> Option<Page> {
         | "lifetime-previous"
         | "lifetime-day"
         | "lifetime-week" => Page::Screen,
-        "keyboard" => Page::Keyboard,
+        "keyboard" | "keyboard-year" | "keyboard-prev" | "keyboard-all" | "keyboard-day"
+        | "keyboard-week" | "keyboard-month" => Page::Keyboard,
         "notifications" => Page::Notifications,
         "settings" | "settings-record" | "settings-privacy" | "settings-about" | "developer" => {
             Page::Settings
@@ -272,6 +273,41 @@ fn run(a: &Args) -> Result<(), String> {
         }
         pump(900);
         #[cfg(test)]
+        if name.starts_with("keyboard-") {
+            use slint::Model;
+            let k = ui.global::<crate::KeyboardData>();
+            let nav = ui.global::<crate::ArchiveData>();
+            if name == "keyboard-prev" {
+                nav.invoke_shift(-1);
+            } else {
+                let mode = match name.as_str() {
+                    "keyboard-year" => 3,
+                    "keyboard-all" => 4,
+                    "keyboard-week" => 1,
+                    "keyboard-month" => 2,
+                    _ => 0,
+                };
+                k.set_period(mode);
+                k.invoke_period_changed(mode);
+            }
+            pump(800);
+            if let Some(total) = match name.as_str() {
+                "keyboard-year" => Some(28316.),
+                "keyboard-prev" => Some(3721.),
+                "keyboard-all" => Some(32037.),
+                _ => None,
+            } {
+                assert_eq!(k.get_total_keys(), total, "{name}");
+                assert_eq!(nav.get_past(), name == "keyboard-prev");
+                assert_eq!(k.get_hours().row_count(), 24);
+                assert_eq!(k.get_shortcuts().row_count(), 4);
+                assert_eq!(
+                    k.get_clicks(),
+                    if name == "keyboard-all" { 2970. } else { 1485. }
+                );
+            }
+        }
+        #[cfg(test)]
         if name.starts_with("lifetime-") {
             use slint::Model;
             let screen = ui.global::<crate::ScreenData>();
@@ -382,6 +418,9 @@ fn run(a: &Args) -> Result<(), String> {
 }
 
 #[cfg(test)]
+mod import_test;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::Layout;
@@ -395,7 +434,7 @@ mod tests {
         let args = [
             root.join("preview").into_os_string(),
             "--pages".into(),
-            "screen,lifetime-search,lifetime-detail,lifetime-last,lifetime-month,lifetime-year,lifetime-annual-app,lifetime-previous,lifetime-day,lifetime-week".into(),
+            "screen,lifetime-search,lifetime-detail,lifetime-last,lifetime-month,lifetime-year,lifetime-annual-app,lifetime-previous,lifetime-day,lifetime-week,keyboard-day,keyboard-week,keyboard-month,keyboard-year,keyboard-prev,keyboard-all,settings-about".into(),
             "--size".into(),
             std::env::var("TEST_SCREEN_SIZE")
                 .unwrap_or_else(|_| "1200x840".into())
@@ -441,7 +480,29 @@ mod tests {
         click(32., 752.);
         assert_eq!(ui.global::<Router>().get_current(), Page::Settings);
         click(150., 220.);
-        assert_eq!(ui.global::<SettingsData>().get_section(), 2);
+        let data = ui.global::<SettingsData>();
+        assert_eq!(data.get_section(), 2);
+        assert!(data.get_can_start());
+        data.set_picking(true);
+        assert!(!data.get_can_start());
+        data.set_picking(false);
+        data.set_confirm_import(true);
+        assert!(!data.get_can_start());
+        let _ = ui.window().take_snapshot().unwrap();
+        data.set_importing(true);
+        data.set_confirm_import(false);
+        assert!(!data.get_can_start());
+        data.set_importing(false);
+        data.set_exporting(true);
+        assert!(!data.get_can_start());
+        data.set_exporting(false);
+        data.set_confirm_delete(true);
+        assert!(!data.get_can_start());
+        data.set_confirm_delete(false);
+        data.set_deleting(true);
+        assert!(!data.get_can_start());
+        data.set_deleting(false);
+        assert!(data.get_can_start());
         click(32., 120.);
         click(32., 752.);
         assert_eq!(*refreshed.borrow(), [0, 2, 2]);

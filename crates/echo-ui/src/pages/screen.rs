@@ -8,8 +8,9 @@
 mod charts;
 mod data;
 mod detail;
+mod display;
 mod lifetime;
-mod period;
+pub(super) mod period;
 mod view;
 
 /// 应用图标 PNG 解码器与主页共用同一份实现。
@@ -32,7 +33,7 @@ use time::Date;
 
 use self::period::{Mode, Period};
 use crate::app::AppCtx;
-use crate::{AppWindow, Page, Router, ScreenAppRow, ScreenData, ScreenDetail};
+use crate::{AppWindow, Page, ScreenAppRow, ScreenData, ScreenDetail};
 
 mod convert;
 
@@ -43,11 +44,12 @@ struct ScreenState {
     ui: slint::Weak<AppWindow>,
     ctx: Rc<AppCtx>,
     tx: RefCell<Option<mpsc::Sender<data::Job>>>,
+    generation: Cell<u64>,
     seq: Cell<u64>,
     period: Cell<Period>,
     last_day: Cell<Date>,
-    timer: slint::Timer,
     busy: Cell<bool>,
+    editor: RefCell<Option<display::Editor>>,
     detail: Cell<Option<AppId>>,
     history_page: Cell<usize>,
     show_all: Cell<bool>,
@@ -67,11 +69,12 @@ pub fn setup(ui: &AppWindow, ctx: &Rc<AppCtx>) {
         ui: ui.as_weak(),
         ctx: ctx.clone(),
         tx: RefCell::new(None),
+        generation: Cell::new(0),
         seq: Cell::new(0),
         period: Cell::new(Period::containing(Mode::All, today(ctx))),
         last_day: Cell::new(today(ctx)),
-        timer: slint::Timer::default(),
         busy: Cell::new(false),
+        editor: RefCell::default(),
         detail: Cell::new(None),
         history_page: Cell::new(0),
         show_all: Cell::new(false),
@@ -131,11 +134,20 @@ pub fn setup(ui: &AppWindow, ctx: &Rc<AppCtx>) {
         }
     });
     on!(on_open_app, |s, id| s.open_app(AppId::from(id)));
+    on!(on_edit_display, |s| s.edit_display());
+    on!(on_cancel_display, |s| s.cancel_display());
+    on!(on_save_display, |s| s.save_display());
+    on!(on_toggle_choice, |s, id| s
+        .update_editor(|e| e.toggle(id.into())));
+    on!(on_clear_choices, |s| s
+        .update_editor(|e| e.selected.clear()));
+    on!(on_filter_choices, |s, q| s
+        .update_editor(|e| e.filter = q.to_lowercase()));
     on!(on_close_app, |s| s.close_app());
     on!(on_page_history, |s, page| {
         if s.detail.get().is_some() && page >= 0 {
             s.history_page.set(page as usize);
-            s.refresh();
+            s.refresh(false);
         }
     });
     on!(on_toggle_all, |s| {
@@ -150,31 +162,30 @@ pub fn setup(ui: &AppWindow, ctx: &Rc<AppCtx>) {
 
     let w = Rc::downgrade(&state);
     ctx.on_page_shown(move |page| {
+        if page != Page::Screen
+            && let Some(s) = w.upgrade()
+        {
+            s.cancel_display();
+        }
         if page == Page::Screen
             && let Some(s) = w.upgrade()
         {
             s.follow_today();
-            s.refresh();
+            s.refresh(false);
         }
     });
 
-    let w = Rc::downgrade(&state);
-    state.timer.start(
-        slint::TimerMode::Repeated,
-        std::time::Duration::from_secs(5),
-        move || {
-            if let Some(s) = w.upgrade()
+    super::live::subscribe(ui, ctx, Page::Screen, || {
+        STATE.with(|slot| {
+            if let Some(s) = slot.borrow().as_ref()
                 && !s.busy.get()
-                && let Some(ui) = s.ui.upgrade()
-                && ui.global::<Router>().get_current() == Page::Screen
-                && super::home::window_visible()
                 && s.period.get().contains(s.last_day.get())
             {
                 s.follow_today();
-                s.refresh();
+                s.refresh(true);
             }
-        },
-    );
+        });
+    });
 }
 
 fn today(ctx: &AppCtx) -> Date {
@@ -206,6 +217,7 @@ impl ScreenState {
 
     fn navigate(&self, p: Period) {
         let t = today(&self.ctx);
+        self.last_day.set(t);
         let p = if p.first > t {
             Period::containing(p.mode, t)
         } else {
@@ -220,7 +232,7 @@ impl ScreenState {
             self.show_all.set(false);
         }
         self.sync_header();
-        self.refresh();
+        self.refresh(false);
     }
 
     /// 头部（期间文字、能否往后翻）不用等查询。
@@ -235,10 +247,12 @@ impl ScreenState {
         d.set_can_next(p.mode != Mode::All && p.next().first <= t);
     }
 
-    fn refresh(&self) {
+    fn refresh(&self, periodic: bool) {
         let seq = self.seq.get() + 1;
         self.seq.set(seq);
         let job = data::Job {
+            record: self.ctx.config().record.clone(),
+            periodic,
             seq,
             period: self.period.get(),
             detail: self.detail.get(),
@@ -248,7 +262,7 @@ impl ScreenState {
             pipe_name: self.ctx.pipe.name().to_string(),
         };
         let mut tx = self.tx.borrow_mut();
-        let sender = tx.get_or_insert_with(spawn_worker);
+        let sender = tx.get_or_insert_with(|| spawn_worker(self.generation.get()));
         self.busy.set(true);
         if sender.send(job).is_err() {
             self.busy.set(false);
@@ -280,10 +294,11 @@ impl ScreenState {
             ..Default::default()
         });
         d.set_detail_open(true);
-        self.refresh();
+        self.refresh(false);
     }
 
     fn close_app(&self) {
+        self.cancel_display();
         self.detail.set(None);
         if let Some(ui) = self.ui.upgrade() {
             ui.global::<ScreenData>().set_detail_open(false);
@@ -337,6 +352,22 @@ impl ScreenState {
         let Some(ui) = self.ui.upgrade() else { return };
         let d = ui.global::<ScreenData>();
         self.busy.set(false);
+        if out.defer {
+            return;
+        }
+        if let Some(history) = out.history {
+            let mut period = self.period.get();
+            if period.mode == Mode::All
+                && let Some(first) = history
+                    .daily
+                    .keys()
+                    .next()
+                    .and_then(|key| echo_core::daytime::parse_day_key(key))
+            {
+                period.first = first.min(period.last);
+            }
+            super::archive::usage(&ui, history, period);
+        }
         convert::apply_view(&d, &out.view, &self.view.borrow());
         self.view.replace(out.view);
         self.sync_rows();
@@ -350,7 +381,29 @@ impl ScreenState {
     }
 }
 
-fn spawn_worker() -> mpsc::Sender<data::Job> {
+/// 维护提交后断开缓存旧应用 ID 的查询线程，忽略已经投递到 UI 的旧结果。
+pub(super) fn show_date(date: Date) {
+    STATE.with(|s| {
+        if let Some(s) = s.borrow().as_ref() {
+            s.close_app();
+            s.navigate(Period::containing(Mode::Day, date));
+        }
+    });
+}
+pub(super) fn data_changed() {
+    STATE.with(|slot| {
+        let Some(state) = slot.borrow().clone() else {
+            return;
+        };
+        state.generation.set(state.generation.get().wrapping_add(1));
+        state.tx.borrow_mut().take();
+        state.busy.set(false);
+        state.icons.borrow_mut().clear();
+        state.close_app();
+    });
+}
+
+fn spawn_worker(generation: u64) -> mpsc::Sender<data::Job> {
     let (tx, rx) = mpsc::channel::<data::Job>();
     let spawned = std::thread::Builder::new()
         .name("screen-query".into())
@@ -364,7 +417,9 @@ fn spawn_worker() -> mpsc::Sender<data::Job> {
                 let out = worker.run(&job);
                 let _ = slint::invoke_from_event_loop(move || {
                     STATE.with(|s| {
-                        if let Some(state) = s.borrow().as_ref() {
+                        if let Some(state) = s.borrow().as_ref()
+                            && state.generation.get() == generation
+                        {
                             state.apply(out);
                         }
                     });

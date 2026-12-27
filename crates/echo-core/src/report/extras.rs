@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use rusqlite::Connection;
 
-use super::{Report, app_label};
+use super::{Report, display_label};
 use crate::daytime::{self, DayStart, TimeZone};
 use crate::db::Result;
 use crate::model::AppId;
@@ -60,18 +60,21 @@ pub fn report_extras(
     start: DayStart,
     tz: &dyn TimeZone,
 ) -> Result<ReportExtras> {
-    let spans = stats::focus_spans(conn, r.range)?;
+    let rules = crate::app_display::DisplayRules::read(conn)?;
+    let mut spans = stats::focus_spans(conn, r.range)?;
+    rules.project_spans(&mut spans);
     let hourly = app_detail::hourly_secs(&spans, tz);
 
     let mut ranking = Vec::new();
-    for a in stats::app_shares(conn, r.range)?
+    for a in rules
+        .shares(&stats::app_shares(conn, r.range)?)
         .into_iter()
         .filter(|a| a.secs > 0)
         .take(RANKING_LEN)
     {
         ranking.push(RankedApp {
             app_id: a.app_id,
-            name: app_label(conn, a.app_id)?,
+            name: display_label(conn, &rules, a.app_id)?,
             secs: a.secs,
             share: a.share,
         });
@@ -81,19 +84,22 @@ pub fn report_extras(
         match app_detail::longest_streak(&spans, None, app_detail::FOCUS_STREAK_GAP_SECS) {
             Some(s) => Some(LongestFocus {
                 app_id: s.app_id,
-                name: app_label(conn, s.app_id)?,
+                name: display_label(conn, &rules, s.app_id)?,
                 start: s.start,
                 end: s.end,
             }),
             None => None,
         };
 
-    let top_keys = stats::key_counts(conn, r.range)?
+    let imported = crate::migration::keyboard(conn, r.first, r.last, start, tz)?;
+    let top_keys = imported
+        .merged_keys(stats::key_counts(conn, r.range)?)
         .into_iter()
         .filter_map(|(vk, n)| stats::vk_name(vk).map(|name| (vk, name, n)))
         .take(TOP_KEYS_LEN)
         .collect();
-    let mut top_shortcuts = stats::shortcut_counts(conn, r.first, r.last)?;
+    let mut top_shortcuts =
+        imported.merged_shortcuts(stats::shortcut_counts(conn, r.first, r.last)?);
     top_shortcuts.truncate(TOP_SHORTCUTS_LEN);
 
     // 每个逻辑日最早的开始时刻

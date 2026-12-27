@@ -13,9 +13,13 @@ use time::Date;
 
 use super::view::{self, KeyboardView, Period};
 use crate::ipc_client;
+use crate::pages::live::Stored;
 
 /// 一次刷新请求（界面线程发出）。
 pub struct Job {
+    pub anchor: Option<Date>,
+    pub record: echo_core::config::Record,
+    pub periodic: bool,
     pub period: Period,
     pub day_start: DayStart,
     pub tz: ConfiguredTz,
@@ -23,6 +27,10 @@ pub struct Job {
 }
 
 pub struct Output {
+    pub past: bool,
+    pub archive: Option<(Date, Date, echo_core::migration::HistoricalInput)>,
+    /// 定时刷新遇到管道超时、落盘竞争或读库失败，保留上次的完整画面。
+    pub defer: bool,
     pub period: Period,
     pub view: KeyboardView,
 }
@@ -30,6 +38,7 @@ pub struct Output {
 #[derive(Default)]
 pub struct Worker {
     db: Option<Db>,
+    stored: Option<Stored<KeyboardSummary>>,
 }
 
 use crate::clock::now_unix;
@@ -43,11 +52,66 @@ pub fn period_days(period: Period, today: Date) -> (Date, Date) {
             (days[0], days[6])
         }
         Period::Month => daytime::month_bounds(today),
+        Period::Year => {
+            use crate::pages::screen::period::{Mode, Period as Span};
+            let p = Span::containing(Mode::Year, today);
+            (p.first, p.last)
+        }
+        Period::All => (today, today), // first_input_day 在读取快照后确定起点
     }
+}
+
+/// 只以实际输入为起点。屏幕记录可能更早，不能据此推算按键数。
+fn first_input_day(
+    db: Option<&Db>,
+    delta: Option<&LiveDelta>,
+    today: Date,
+    start: DayStart,
+    tz: &dyn TimeZone,
+) -> Date {
+    let mut first = today;
+    let day = |ts| daytime::logical_day(ts, start, tz);
+    if let Some(db) = db {
+        let rows = db.conn().query_row(
+            "SELECT (SELECT MIN(minute_ts) FROM input_minute), (SELECT MIN(hour_ts) FROM key_hour),
+                    (SELECT MIN(day) FROM shortcut_day), (SELECT MIN(day) FROM import_day WHERE kind='input')",
+            [], |r| Ok((r.get::<_,Option<i64>>(0)?,r.get::<_,Option<i64>>(1)?,
+                       r.get::<_,Option<String>>(2)?,r.get::<_,Option<String>>(3)?)));
+        match rows {
+            Ok((minute, hour, shortcut, import)) => {
+                for ts in [minute, hour].into_iter().flatten() {
+                    first = first.min(day(ts));
+                }
+                for key in [shortcut, import].into_iter().flatten() {
+                    if let Some(d) = daytime::parse_day_key(&key) {
+                        first = first.min(d);
+                    }
+                }
+            }
+            Err(e) => echo_core::log_warn!("累计输入起点查询失败：{e}"),
+        }
+    }
+    if let Some(d) = delta {
+        for ts in d
+            .input
+            .iter()
+            .map(|v| v.minute_ts)
+            .chain(d.key_hours.iter().map(|v| v.hour_ts))
+        {
+            first = first.min(day(ts));
+        }
+        for v in &d.shortcuts {
+            if let Some(d) = daytime::parse_day_key(&v.day) {
+                first = first.min(d);
+            }
+        }
+    }
+    first
 }
 
 fn empty_summary(range: TimeRange) -> KeyboardSummary {
     KeyboardSummary {
+        imported: Default::default(),
         range,
         total_keys: 0,
         keys: Vec::new(),
@@ -129,8 +193,9 @@ impl Worker {
         let tz = job.tz;
         let start = job.day_start;
 
+        let mut stored = self.stored.take();
         let db = self.db();
-        let (_snapshot, _, delta) = ipc_client::live_snapshot(db, &job.pipe_name);
+        let (snapshot, daemon_running, delta) = ipc_client::live_snapshot(db, &job.pipe_name);
         let now = delta.as_ref().map_or_else(now_unix, |d| {
             // 模拟日期时不用 daemon 的实时时间顶替
             if crate::clock::simulated() {
@@ -140,25 +205,204 @@ impl Worker {
             }
         });
         let today = daytime::logical_day(now, start, &tz);
-        let (first, last) = period_days(job.period, today);
+        let (first, last) = if job.period == Period::All {
+            (
+                first_input_day(db, delta.as_ref(), today, start, &tz),
+                today,
+            )
+        } else {
+            period_days(job.period, job.anchor.unwrap_or(today))
+        };
 
+        let range = TimeRange::from(daytime::days_range(first, last, start, &tz));
         let queried = db.and_then(|db| {
-            stats::keyboard_summary(db.conn(), first, last, start, &tz)
-                .map_err(|e| echo_core::log_warn!("键盘统计：查询失败：{e}"))
-                .ok()
+            Stored::read(&mut stored, db, range, || {
+                stats::keyboard_summary(db.conn(), first, last, start, &tz)
+            })
+            .map_err(|e| echo_core::log_warn!("键盘统计：查询失败：{e}"))
+            .ok()
         });
-        let mut summary = queried.unwrap_or_else(|| {
-            empty_summary(TimeRange::from(daytime::days_range(
-                first, last, start, &tz,
-            )))
-        });
+        let defer = job.periodic
+            && ((daemon_running && delta.is_none())
+                || (db.is_some() && (snapshot.is_none() || queried.is_none())));
+        let icons = if !job.periodic
+            && let (Some(db), Some(k)) = (db, &queried)
+        {
+            echo_core::migration::app_icons(db.conn(), &k.imported.apps).unwrap_or_default()
+        } else {
+            Default::default()
+        };
+        drop(snapshot);
+        self.stored = stored;
+        let mut summary = queried.unwrap_or_else(|| empty_summary(range));
         if let Some(d) = &delta {
             merge_delta(&mut summary, d, first, last, &tz);
         }
 
-        Output {
-            period: job.period,
-            view: view::build(job.period, today, first, last, &summary),
+        summary.imported.icons = icons;
+        let mut view = view::build(job.period, today, first, last, &summary);
+        let past = last < today;
+        if past {
+            view.range_label = if job.period == Period::Year {
+                format!("{} 年", first.year())
+            } else if first == last {
+                first.to_string()
+            } else {
+                format!("{first} – {last}")
+            };
+            for text in [
+                &mut view.keys_line,
+                &mut view.mouse.clicks_line,
+                &mut view.mouse.scroll_line,
+                &mut view.mouse.distance_line,
+            ] {
+                *text = text
+                    .replace("今天", "这天")
+                    .replace("本周", "这周")
+                    .replace("这个月", "该月")
+                    .replace("今年", "这一年");
+            }
         }
+        summary
+            .imported
+            .apps
+            .retain(|_, a| !job.record.is_excluded(&a.name));
+        Output {
+            past,
+            archive: (!job.periodic).then_some((first, last, summary.imported)),
+            defer,
+            period: job.period,
+            view,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use echo_core::daytime::FixedOffset;
+    use echo_core::model::{
+        FlushBatch, InputCounts, InputMinute, KeyHourCount, NewApp, ShortcutCount,
+    };
+    use time::macros::date;
+
+    #[test]
+    fn annual_and_lifetime_input_scope() {
+        let today = date!(2028 - 02 - 29);
+        let start = DayStart::new(4, 0);
+        let tz = FixedOffset(0);
+        let db = Db::open_in_memory().unwrap();
+        assert_eq!(
+            period_days(Period::Year, today),
+            (date!(2028 - 01 - 01), date!(2028 - 12 - 31))
+        );
+        assert_eq!(first_input_day(Some(&db), None, today, start, &tz), today);
+        let at = daytime::day_start_ts(date!(2028 - 01 - 01), start, &tz);
+        db.conn()
+            .execute(
+                "INSERT INTO input_minute (minute_ts,app_id,keys) VALUES (?1,1,4)",
+                [at - 60],
+            )
+            .unwrap();
+        assert_eq!(
+            first_input_day(Some(&db), None, today, start, &tz),
+            date!(2027 - 12 - 31)
+        );
+        let live = LiveDelta {
+            shortcuts: vec![ShortcutCount {
+                day: "2026-12-30".into(),
+                combo: "Ctrl+A".into(),
+                count: 1,
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            first_input_day(Some(&db), Some(&live), today, start, &tz),
+            date!(2026 - 12 - 30)
+        );
+        db.conn().execute_batch("INSERT INTO import_batch VALUES (1,'input',0,'{}'); INSERT INTO import_day VALUES ('input','2025-01-05',1,'{}');").unwrap();
+        assert_eq!(
+            first_input_day(Some(&db), None, today, start, &tz),
+            date!(2025 - 01 - 05)
+        );
+    }
+
+    #[test]
+    fn cached_counts_are_replaced_exactly_once_on_flush() {
+        let path =
+            std::env::temp_dir().join(format!("echo-live-keyboard-{}.db", std::process::id()));
+        let mut writer = Db::open(&path).unwrap();
+        let app_id = writer
+            .ensure_app(
+                &NewApp {
+                    exe_path: r"C:\Example.exe".into(),
+                    exe_name: "Example.exe".into(),
+                    display_name: None,
+                    icon: None,
+                },
+                0,
+            )
+            .unwrap();
+        let reader = Db::open_readonly(&path).unwrap();
+        let batch = FlushBatch {
+            input: vec![InputMinute {
+                minute_ts: 36_000,
+                app_id,
+                counts: InputCounts {
+                    keys: 7,
+                    lclick: 2,
+                    scroll: 3,
+                    mouse_mm: 100,
+                    ..Default::default()
+                },
+            }],
+            key_hours: vec![KeyHourCount {
+                hour_ts: 36_000,
+                vk: 65,
+                count: 7,
+            }],
+            shortcuts: vec![ShortcutCount {
+                day: "1970-01-01".into(),
+                combo: "Ctrl+A".into(),
+                count: 2,
+            }],
+            ..Default::default()
+        };
+        let live = LiveDelta {
+            input: batch.input.clone(),
+            key_hours: batch.key_hours.clone(),
+            shortcuts: batch.shortcuts.clone(),
+            ..Default::default()
+        };
+        let day = date!(1970 - 01 - 01);
+        let start = DayStart { hour: 0, minute: 0 };
+        let tz = FixedOffset(0);
+        let range = TimeRange::from(daytime::day_range(day, start, &tz));
+        let mut stored = None;
+        let mut queries = 0;
+        let mut read = |delta: &LiveDelta| {
+            let (_tx, _) = reader.snapshot_with(|| ()).unwrap();
+            let mut summary = Stored::read(&mut stored, &reader, range, || {
+                queries += 1;
+                stats::keyboard_summary(reader.conn(), day, day, start, &tz)
+            })
+            .unwrap();
+            merge_delta(&mut summary, delta, day, day, &tz);
+            summary
+        };
+        let initial = read(&live);
+        assert_eq!(initial.total_keys, 7);
+        assert_eq!(initial.keys[0].count, 7);
+        assert_eq!(initial.hourly[10], 7);
+        assert_eq!(initial.shortcuts[0].1, 2);
+        assert_eq!(initial.mouse.lclick, 2);
+        assert_eq!(read(&live), initial);
+        writer.write_batch(&batch).unwrap();
+        assert_eq!(read(&LiveDelta::default()), initial);
+        assert_eq!(read(&live).total_keys, 14);
+        assert_eq!(queries, 2);
+        drop(reader);
+        drop(writer);
+        std::fs::remove_file(path).unwrap();
     }
 }

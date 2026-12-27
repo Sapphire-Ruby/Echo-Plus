@@ -60,7 +60,7 @@ pub fn setup(ui: &AppWindow, ctx: &Rc<AppCtx>) {
     data.on_open_release_page(move || {
         let url = found()
             .map(|r| r.page_url)
-            .filter(|u| u.starts_with("https://github.com/"))
+            .filter(|u| u.starts_with(echo_core::update::RELEASES_PAGE))
             .unwrap_or_else(|| update::RELEASES_PAGE.to_owned());
         let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
     });

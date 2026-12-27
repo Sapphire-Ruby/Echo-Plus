@@ -80,6 +80,9 @@ impl Scheduler {
 impl Daemon {
     /// 推进一次提醒状态机。
     pub fn run_reminders(&mut self, now: i64) {
+        if self.maintenance.is_some() {
+            return;
+        }
         let paused = self.rec.is_paused();
         let active = self.rec.is_recording() && !self.rec.is_away();
         let usage = if active {
@@ -92,7 +95,7 @@ impl Daemon {
             active,
             away_since: self.rec.away_since(),
             dnd: if active {
-                dnd::query()
+                dnd::query().unwrap_or_default()
             } else {
                 Default::default()
             },

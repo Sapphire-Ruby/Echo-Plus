@@ -1,6 +1,6 @@
 //! 检查更新与自动更新。
 //!
-//! - **后台**：daemon 定时启动 `Echo.exe --update-check`（不开窗口）。它按 `update.json` 节流（约一天一次），
+//! - **后台**：daemon 定时启动 `Echo.exe --update-check`（不开窗口）。它按 `update-plus.json` 节流（约一天一次），
 //!   发现新版本且允许自动安装、主窗口没打开时，下载安装包 → 校验 SHA-256 → 静默运行安装包后立即退出。
 //!   安装包会先让 daemon 退出、覆盖文件，再重新启动 daemon。
 //! - **设置页**：手动检查，下载时显示进度，点「立即更新」后带 `/relaunch=1` 运行安装包，界面随即退出，装完自动重新打开。
@@ -31,7 +31,7 @@ pub fn is_installed() -> bool {
         .is_some_and(|p| p.exists())
 }
 
-/// 请求 GitHub，返回比当前版本新的正式版。成功时更新 `update.json` 的检查时间。
+/// 请求 GitHub，返回比当前版本新的正式版。成功时更新 `update-plus.json` 的检查时间。
 pub fn check() -> io::Result<Option<Release>> {
     let json = http::get_text(update::LATEST_API, "application/vnd.github+json", 1 << 20)?;
     let latest = update::parse_latest(&json).map_err(io::Error::other)?;
@@ -55,10 +55,15 @@ pub fn check() -> io::Result<Option<Release>> {
 
 /// 下载安装包到 `%TEMP%\Echo-update\`，校验大小和 SHA-256。`progress(已下载, 总大小)`。
 pub fn download(rel: &Release, progress: &mut dyn FnMut(u64, u64)) -> io::Result<PathBuf> {
-    if rel.size > MAX_INSTALLER || !update::is_installer_name(&rel.asset_name) {
+    if rel.size == 0
+        || rel.size > MAX_INSTALLER
+        || rel.sha256.is_none()
+        || !update::is_trusted_download(&rel.download_url)
+        || !update::is_installer_name(&rel.asset_name)
+    {
         return Err(io::Error::other("安装包信息异常"));
     }
-    let dir = std::env::temp_dir().join("Echo-update");
+    let dir = std::env::temp_dir().join("Echo-Plus-update");
     let _ = std::fs::remove_dir_all(&dir); // 清掉上次留下的安装包
     std::fs::create_dir_all(&dir)?;
     let target = dir.join(&rel.asset_name);
